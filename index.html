@@ -143,7 +143,7 @@ footer{text-align:center;font-size:.85rem;color:var(--suave);padding:18px 0 26px
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
-const APP_VERSION = '2026.12.03-2';
+const APP_VERSION = '2026.12.08-1';
 const DEF = {lat:37.6057, lon:-0.9862, nombre:'Cartagena'};
 const MODELOS = ['ecmwf_ifs025','icon_seamless','gfs_seamless','meteofrance_seamless'];
 const FRANJAS = [
@@ -225,9 +225,10 @@ async function buscar(){
 /* ---------- Datos (varios modelos) ---------- */
 async function cargar(){
   const base=`https://api.open-meteo.com/v1/forecast?latitude=${LUGAR.lat}&longitude=${LUGAR.lon}&forecast_days=7&timezone=auto`;
-  const [a,b]=await Promise.allSettled([
+  const [a,b,c16]=await Promise.allSettled([
     fetch(base+'&hourly=precipitation_probability,precipitation&current=temperature_2m&daily=temperature_2m_max,temperature_2m_min').then(r=>{if(!r.ok)throw 0;return r.json();}),
-    fetch(base+'&hourly=precipitation&models='+MODELOS.join(',')).then(r=>{if(!r.ok)throw 0;return r.json();})
+    fetch(base+'&hourly=precipitation&models='+MODELOS.join(',')).then(r=>{if(!r.ok)throw 0;return r.json();}),
+    fetch(base.replace('forecast_days=7','forecast_days=16')+'&daily=temperature_2m_max,temperature_2m_min').then(r=>{if(!r.ok)throw 0;return r.json();})
   ]);
   if(a.status!=='fulfilled' && b.status!=='fulfilled') throw new Error('sin datos');
   const horas=(a.value||b.value).hourly.time;
@@ -249,9 +250,30 @@ async function cargar(){
   const ok=a.status==='fulfilled'?a.value:null;
   const temp=ok&&ok.current&&ok.current.temperature_2m!=null?ok.current.temperature_2m:null;
   const tdia={};
-  if(ok&&ok.daily&&ok.daily.time) ok.daily.time.forEach((f,i)=>{ tdia[f]={max:ok.daily.temperature_2m_max[i], min:ok.daily.temperature_2m_min[i]}; });
+  const metT=dd=>{ if(dd&&dd.daily&&dd.daily.time) dd.daily.time.forEach((f,i)=>{ const mx=dd.daily.temperature_2m_max[i], mn=dd.daily.temperature_2m_min[i]; if(mx!=null&&mn!=null&&!tdia[f]) tdia[f]={max:mx, min:mn}; }); };
+  metT(ok); if(c16.status==='fulfilled') metT(c16.value);
   DATOS={horas, prob, mm, n:series.length, temp, tTemp:Date.now(), tz:(ok||b.value).timezone||null, tdia};
   guardar('lluvia_datos',{t:Date.now(), lugar:LUGAR, d:DATOS});
+}
+
+/* ---------- Temperaturas normales (media de los últimos 10 años) para los días sin previsión ---------- */
+let NORM=null;
+function claveNorm(){ return 'lluvia_norm_'+LUGAR.lat.toFixed(2)+','+LUGAR.lon.toFixed(2); }
+async function cargarNormales(){
+  const k=claveNorm(), c=leer(k);
+  if(c&&c.n){ NORM=c.n; return; }
+  NORM=null;
+  try{
+    const y=new Date().getFullYear();
+    const r=await fetch(`https://archive-api.open-meteo.com/v1/archive?latitude=${LUGAR.lat}&longitude=${LUGAR.lon}&start_date=${y-10}-01-01&end_date=${y-1}-12-31&daily=temperature_2m_max,temperature_2m_min&timezone=auto`);
+    if(!r.ok) return; const j=await r.json(); if(!j.daily) return;
+    const acc={};
+    j.daily.time.forEach((f,i)=>{ const mx=j.daily.temperature_2m_max[i], mn=j.daily.temperature_2m_min[i]; if(mx==null||mn==null) return;
+      const [Y,M,D]=f.split('-').map(Number), t0=Date.UTC(Y,M-1,D);
+      for(let k2=-3;k2<=3;k2++){ const md=new Date(t0+k2*86400000).toISOString().slice(5,10); const a=acc[md]||(acc[md]=[0,0,0]); a[0]+=mx; a[1]+=mn; a[2]++; } });
+    const n={}; Object.keys(acc).forEach(md=>{ const a=acc[md]; n[md]=[a[0]/a[2], a[1]/a[2]]; });
+    NORM=n; guardar(k,{n, t:Date.now()});
+  }catch(e){}
 }
 
 /* ---------- Ahora mismo en el lugar consultado: temperatura y hora local ---------- */
@@ -315,7 +337,8 @@ function fechaTxt(f,largo){
   const d=new Date(f+'T12:00:00');
   return largo?`${['domingo','lunes','martes','miércoles','jueves','viernes','sábado'][d.getDay()]} ${d.getDate()} de ${MESES[d.getMonth()]}`:`${d.getDate()} ${MESES[d.getMonth()]}`;
 }
-function tDia(f){ const t=DATOS&&DATOS.tdia&&DATOS.tdia[f]; return t&&t.max!=null&&t.min!=null?t:null; }
+function tDia(f){ const t=DATOS&&DATOS.tdia&&DATOS.tdia[f]; if(t&&t.max!=null&&t.min!=null) return t;
+  const n=NORM&&NORM[f.slice(5,10)]; return n?{max:n[0], min:n[1], normal:true}:null; }
 function celdaP(p){ if(p==null) return '<td class="num">–</td>'; return `<td class="num" style="color:${color(p)}">${p} %<small><i style="width:${p}%;background:${color(p)}"></i></small></td>`; }
 function celdaMM(v){ return `<td class="mm">${mmTxt(v)} <em>mm</em></td>`; }
 function pintarDias(){
@@ -324,7 +347,7 @@ function pintarDias(){
     const dt=new Date(f+'T12:00:00'), tm=tDia(f), d=RES.find(r=>r.fecha===f), sel=i===diaSel, S=sol(f,LUGAR.lat,LUGAR.lon);
     const st=S.polar?`<span class="sol">${S.polar==='dia'?'☀️ sin puesta':'🌑 sin salida'}</span>`:`<span class="sol">🌅 ${hhmm(S.sale)}<br>🌇 ${hhmm(S.pone)}<br>☀️ ${Math.floor(Math.round(S.dur)/60)}h ${String(Math.round(S.dur)%60).padStart(2,'0')}m</span>`;
     const lluvia=d?`<span class="mini" style="color:${d.total==null?'inherit':(sel?'#fff':color(d.total))}">🌧️ ${d.total==null?'–':d.total+' %'}</span>`:'';
-    return `<button class="dia${d?'':' sinprev'}" aria-pressed="${sel}" data-i="${i}"><b>${f===hoy?'Hoy':DIAS_SEM[dt.getDay()]}</b><span>${fechaTxt(f)}${dt.getFullYear()!==new Date().getFullYear()?' '+String(dt.getFullYear()).slice(2):''}</span>${lluvia}${tm?`<span class="tmm"><span class="mx">${Math.round(tm.max)}°</span> / <span class="mn">${Math.round(tm.min)}°</span></span>`:''}${st}</button>`;
+    return `<button class="dia${d?'':' sinprev'}" aria-pressed="${sel}" data-i="${i}"><b>${f===hoy?'Hoy':DIAS_SEM[dt.getDay()]}</b><span>${fechaTxt(f)}${dt.getFullYear()!==new Date().getFullYear()?' '+String(dt.getFullYear()).slice(2):''}</span>${lluvia}${tm?`<span class="tmm">${tm.normal?'≈':''}<span class="mx">${Math.round(tm.max)}°</span> / <span class="mn">${Math.round(tm.min)}°</span></span>`:''}${st}</button>`;
   }).join('');
   cont.scrollLeft=x;
   cont.querySelectorAll('.dia').forEach(b=>b.onclick=()=>elegir(+b.dataset.i));
@@ -339,7 +362,7 @@ function pintar(){
   const f=fechas()[diaSel], d=RES.find(r=>r.fecha===f), tD=tDia(f), S=sol(f,LUGAR.lat,LUGAR.lon);
   const solH=S.polar?`<p class="durac">${S.polar==='dia'?'☀️ Sol de medianoche: no se pone en todo el día':'🌑 Noche polar: el sol no sale'}</p>`
     :`<div class="solbox"><div><span>🌅 Salida del sol</span><b>${hhmm(S.sale)}</b></div><div><span>🌇 Puesta del sol</span><b>${hhmm(S.pone)}</b></div></div><p class="durac">Horas de luz: ${Math.floor(Math.round(S.dur)/60)} h ${Math.round(S.dur)%60} min</p>`;
-  const cab=`<h2>${LUGAR.nombre}, ${fechaTxt(f,true)}${new Date(f+'T12:00:00').getFullYear()!==new Date().getFullYear()?' de '+f.slice(0,4):''}</h2>${tD?`<div class="temps"><div class="mx"><span>🌡️ Máxima</span><b>${Math.round(tD.max)} °C</b></div><div class="mn"><span>🌡️ Mínima</span><b>${Math.round(tD.min)} °C</b></div></div>`:''}${solH}`;
+  const cab=`<h2>${LUGAR.nombre}, ${fechaTxt(f,true)}${new Date(f+'T12:00:00').getFullYear()!==new Date().getFullYear()?' de '+f.slice(0,4):''}</h2>${tD?`<div class="temps"><div class="mx"><span>🌡️ Máxima${tD.normal?' media':''}</span><b>${tD.normal?'≈ ':''}${Math.round(tD.max)} °C</b></div><div class="mn"><span>🌡️ Mínima${tD.normal?' media':''}</span><b>${tD.normal?'≈ ':''}${Math.round(tD.min)} °C</b></div></div>${tD.normal?'<p class="durac">≈ Temperaturas normales: media de los últimos 10 años para esta fecha (aún no hay previsión).</p>':''}`:''}${solH}`;
   if(!d){
     $('tabla').innerHTML=cab+'<p class="sub">Sin previsión de lluvia para esta fecha: solo hay previsión fiable para los próximos 7 días.</p>';
     $('horas').hidden=true; return;
@@ -362,12 +385,13 @@ async function iniciar(forzar){
   $('estado').textContent='Cargando previsión…';
   try{
     await cargar(); calcular(); pintar(); pintarAhora();
+    cargarNormales().then(()=>{ if(NORM) pintar(); });
     const ahora=new Date().toLocaleTimeString('es-ES',{hour:'2-digit',minute:'2-digit'});
     $('estado').textContent=`Actualizada a las ${ahora} · ${DATOS.n} modelos combinados`;
     if(forzar) toast('Previsión actualizada');
   }catch(e){
     const c=leer('lluvia_datos');
-    if(c&&c.d){ DATOS=c.d; LUGAR=c.lugar||LUGAR; $('lugar').textContent=LUGAR.nombre; calcular(); pintar(); pintarAhora();
+    if(c&&c.d){ DATOS=c.d; LUGAR=c.lugar||LUGAR; $('lugar').textContent=LUGAR.nombre; const nc=leer(claveNorm()); NORM=nc&&nc.n||null; calcular(); pintar(); pintarAhora();
       $('estado').textContent='Sin conexión: mostrando la última previsión guardada'; }
     else { $('estado').textContent='No se pudo descargar la previsión'; $('tabla').innerHTML='<div class="cargando">Sin conexión. Pulsa «Actualizar previsión» cuando tengas datos.</div>'; }
   }
