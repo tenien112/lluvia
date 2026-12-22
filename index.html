@@ -143,7 +143,7 @@ footer{text-align:center;font-size:.85rem;color:var(--suave);padding:18px 0 26px
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
 <script>
-const APP_VERSION = '2026.12.08-1';
+const APP_VERSION = '2026.12.22-1';
 const DEF = {lat:37.6057, lon:-0.9862, nombre:'Cartagena'};
 const MODELOS = ['ecmwf_ifs025','icon_seamless','gfs_seamless','meteofrance_seamless'];
 const FRANJAS = [
@@ -403,7 +403,8 @@ $('btnIr').onclick=buscar;
 $('q').addEventListener('keydown',e=>{ if(e.key==='Enter') buscar(); });
 
 /* ---------- Versión y aviso ---------- */
-$('ver').textContent='v'+APP_VERSION;
+// Pie: versión y fecha de la última actualización (la fecha sale de APP_VERSION, no hay que tocarla aparte)
+{ const f = APP_VERSION.split("-")[0].split("."); document.getElementById("ver").textContent = `Versión ${APP_VERSION} · Actualizada el ${f[2]}/${f[1]}/${f[0]}`; }
 try{ const prev=localStorage.getItem('lluvia_ver'); if(prev&&prev!==APP_VERSION) setTimeout(()=>toast('LLUVIA-LORENZITO se ha actualizado',4500),600); localStorage.setItem('lluvia_ver',APP_VERSION); }catch(e){}
 
 /* ---------- Instalación ---------- */
